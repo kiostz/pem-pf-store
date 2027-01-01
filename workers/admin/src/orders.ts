@@ -1,6 +1,6 @@
-// Admin order reads and the guarded step change, including the cancel that puts stock back in the same transaction.
+// Admin order reads, the guarded delete and the guarded step change, including the cancel that puts stock back in the same transaction.
 
-import type { AdminOrder, AdminOrderPage, OrderStep, StepChange, StepResult } from './admin-types' // The shared shapes.
+import type { AdminOrder, AdminOrderPage, DeleteOrderResult, OrderDelete, OrderStep, StepChange, StepResult } from './admin-types' // The shared shapes.
 import { encodeOrderCursor, type OrderQuery } from './order-query' // The checked query and the cursor codec.
 
 const PAGE_SIZE = 50 // Rows per page; one more is read to know whether another page exists.
@@ -110,7 +110,7 @@ async function readOrder(db: D1Database, number: string): Promise<AdminOrder | n
  * The restock and the step update both carry the `step = from` guard and sit in one `db.batch()`, so a restock never happens without the cancel, and never twice.
  * @param db The D1 database.
  * @param change The checked change.
- * @return `changed` with the quantity restocked, `conflict` with the current order (nothing written), or `not-found`.
+ * @return `changed` with the quantity restocked, `conflict` with the current order (nothing written), or `not-found` (no such order, also when a delete took it right after the change was saved).
  */
 export async function changeOrderStep(db: D1Database, change: StepChange): Promise<StepResult> {
   const current = await readOrder(db, change.number) // The order as it is.
@@ -129,6 +129,20 @@ export async function changeOrderStep(db: D1Database, change: StepChange): Promi
     return now === null ? { kind: 'not-found' } : { kind: 'conflict', order: now } // Nothing was written.
   }
   const order = await readOrder(db, change.number) // The order as saved.
-  if (order === null) throw new Error('order-missing') // Cannot happen after a commit.
+  if (order === null) return { kind: 'not-found' } // The change was saved, then another admin deleted the order before this read.
   return { kind: 'changed', order, restocked: results[0].results[0]?.restocked ?? 0 } // Quantity put back.
+}
+
+/**
+ * Deletes an order and, by the cascade, its order lines, only while it is still at the step the admin saw; stock is never changed.
+ * The step check is part of the DELETE, so another admin's change cannot slip in between a check and the delete.
+ * @param db The D1 database.
+ * @param request The checked delete.
+ * @return `deleted` (also when the order was already gone, so a retry is safe), or `conflict` with the current order.
+ */
+export async function deleteOrder(db: D1Database, request: OrderDelete): Promise<DeleteOrderResult> {
+  const deleted = await db.prepare('DELETE FROM orders WHERE number = ? AND step = ? RETURNING id').bind(request.number, request.step).first() // A returned row, not `meta.changes`, which may count the cascaded lines.
+  if (deleted !== null) return { kind: 'deleted' } // Gone.
+  const now = await readOrder(db, request.number) // Why not.
+  return now === null ? { kind: 'deleted' } : { kind: 'conflict', order: now } // Already gone, or at another step.
 }

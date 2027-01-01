@@ -1,6 +1,6 @@
-// Validates the bodies of the step and settings saves where they enter: strict shape, no surprises reach the database.
+// Validates the bodies of the step, delete and settings saves where they enter: strict shape, no surprises reach the database.
 
-import type { PricesChange, SettingsChange, StepChange } from './admin-types' // The shapes.
+import type { OrderDelete, PricesChange, SettingsChange, StepChange } from './admin-types' // The shapes.
 import { CURRENCIES } from '../../../src/shared/format/currencies.ts' // The currency list.
 import { ORDER_STEPS, parseOrderNumber } from './order-query' // The step list and the number check.
 import { MAX_PRICE_CENTS } from './validate-changes' // The price limit.
@@ -31,6 +31,18 @@ export function parseStepChange(body: unknown): StepChange | null {
   if (from === 'cancelled' || to === from) return null // Cancelled is final; a no-op is refused.
   if (body.restock && to !== 'cancelled') return null // Only a cancel puts stock back.
   return { number, from, to, restock: body.restock } // All checked.
+}
+
+/**
+ * Parses the body of `POST /api/orders/delete`.
+ * @param body The parsed JSON.
+ * @return The delete, or null when invalid.
+ */
+export function parseOrderDelete(body: unknown): OrderDelete | null {
+  if (!hasExactKeys(body, ['number', 'step'])) return null // Exact shape.
+  const number = parseOrderNumber(body.number) // Checked and upper-cased.
+  if (number === null || (body.step !== 'handed_out' && body.step !== 'cancelled')) return null // A New or Paid order is still owed: it is cancelled first.
+  return { number, step: body.step } // Both checked.
 }
 
 /**

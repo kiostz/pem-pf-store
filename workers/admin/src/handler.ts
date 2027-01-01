@@ -5,14 +5,14 @@ import { addClub, editClub, readAdminClubs, removeClub, reorderClubs } from './c
 import { deleteItem } from './delete-item' // The Delete.
 import { isItemId } from './item-id' // The item id check.
 import { readAdminPage, readMeta, saveItemChanges } from './items' // The reads and the guarded save.
-import { changeOrderStep, readOrderPage } from './orders' // The order reads and the step change.
+import { changeOrderStep, deleteOrder, readOrderPage } from './orders' // The order reads, the step change and the delete.
 import { parseOrderQuery } from './order-query' // The order list query validator.
 import { readAdminSettings, saveAdminPrices, saveAdminSettings } from './settings' // The settings read and guarded save.
 import { parseItemQuery } from './item-query' // The list query validator.
 import { hasSignature, MAX_PICTURE_BYTES, type PictureType, uploadPicture } from './picture-upload' // The picture upload.
 import { PICTURE_KEY, readPicture } from './pictures' // The key pattern and the picture read.
 import { parseDeleteRequest, parseItemChanges, parseNewItem } from './validate-changes' // The body validators.
-import { parsePricesChange, parseSettingsChange, parseStepChange } from './validate-orders' // The order and settings body validators.
+import { parseOrderDelete, parsePricesChange, parseSettingsChange, parseStepChange } from './validate-orders' // The order and settings body validators.
 import { parseClubEdit, parseClubFields, parseClubOrder, parseClubRemove } from './validate-clubs' // The club body validators.
 import type { ClubResult } from './admin-types' // The club write outcome.
 
@@ -276,6 +276,22 @@ async function postOrderStep(request: Request, env: Env): Promise<Response> {
 }
 
 /**
+ * Handles `POST /api/orders/delete`: CSRF checks, validation and the guarded delete of a finished order.
+ * @param request The request.
+ * @param env The Worker bindings.
+ * @return The response.
+ */
+async function postOrderDelete(request: Request, env: Env): Promise<Response> {
+  const read = await readJsonBody(request) // The shared checks.
+  if ('refusal' in read) return read.refusal // Refused.
+  const input = parseOrderDelete(read.body) // Null when invalid.
+  if (input === null) return json({ error: 'invalid' }, 400) // Fails validation.
+  const result = await deleteOrder(env.DB, input) // The guarded delete.
+  if (result.kind === 'deleted') return json({ deletedNumber: input.number }, 200) // Gone.
+  return json({ error: 'conflict', order: result.order }, 409) // At another step now; nothing deleted.
+}
+
+/**
  * Handles `POST /api/settings`: CSRF checks, validation and the guarded save.
  * @param request The request.
  * @param env The Worker bindings.
@@ -434,6 +450,7 @@ export function createHandler(pages: Pages): ExportedHandlerFetchHandler<Env> {
     ['/api/items/picture', { POST: postPicture }], // The picture upload.
     ['/api/orders', { GET: getOrders }], // A page of orders, or one by number.
     ['/api/orders/step', { POST: postOrderStep }], // A step change or cancel.
+    ['/api/orders/delete', { POST: postOrderDelete }], // Delete a finished order.
     ['/api/settings', { GET: async (_request, env) => json(await readAdminSettings(env.DB), 200), POST: postSettings }], // The order email switch.
     ['/api/settings/prices', { POST: postPrices }], // The currency and default price.
     ['/api/clubs', { GET: async (_request, env) => json({ clubs: await readAdminClubs(env.DB) }, 200), POST: clubWrite(parseClubFields, addClub, 201) }], // The club list; Add.

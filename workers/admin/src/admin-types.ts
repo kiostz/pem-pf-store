@@ -100,6 +100,17 @@ export type StepResult =
   | { kind: 'conflict'; order: AdminOrder } // Nothing written: the order as it is now.
   | { kind: 'not-found' } // No such order.
 
+// A delete of one order: its number and the step the admin saw.
+export interface OrderDelete {
+  number: string // The order number.
+  step: 'handed_out' | 'cancelled' // Only finished orders can be deleted.
+}
+
+// The outcome of an order delete.
+export type DeleteOrderResult =
+  | { kind: 'deleted' } // Gone, now or already.
+  | { kind: 'conflict'; order: AdminOrder } // Nothing deleted: the order as it is now.
+
 // The settings the admin can change.
 export interface AdminSettings {
   orderEmailOn: boolean // Whether each new order is emailed to the club inbox.

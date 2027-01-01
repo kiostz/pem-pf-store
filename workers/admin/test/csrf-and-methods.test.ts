@@ -1,7 +1,17 @@
 // Tests the save route's same-origin (CSRF) rules, method handling and gate ordering beyond the basic cases, so a loose Origin compare or a late gate cannot let a foreign page or a stranger save.
 
 import { describe, expect, it } from 'vitest'
-import { call, fullRowOf, postChanges, postTo, rowOf, seedItems } from './helpers'
+import { env } from 'cloudflare:workers'
+import { call, fullRowOf, postChanges, postTo, rowOf, seedItems, seedOrders } from './helpers'
+
+// A seeded Cancelled order that a delete body matches.
+const DELETABLE = 'PF-20261105-CCCC'
+
+/**
+ * Counts the stored orders with the deletable number.
+ * @return 1 while it survives, 0 once deleted.
+ */
+const deletableCount = () => env.DB.prepare('SELECT count(*) AS n FROM orders WHERE number = ?').bind(DELETABLE).first<number>('n') // One number.
 
 // A valid save the admin page could send.
 const body = { changes: [{ id: 'knot-tying', stock: { from: 12, to: 20 } }] }
@@ -80,6 +90,7 @@ describe('the other write routes', () => {
   const writes: [string, unknown][] = [
     ['/api/items', { name: 'Camp Shirt', category: 'Shirts', priceCents: 400 }], // An Add with a current category name.
     ['/api/orders/step', { number: 'PF-20261105-ABCD', from: 'new', to: 'paid', restock: false }],
+    ['/api/orders/delete', { number: DELETABLE, step: 'cancelled' }], // Matches the order seeded below.
     ['/api/settings', { orderEmailOn: { from: true, to: false } }],
     ['/api/settings/prices', { currency: { from: 'MYR', to: 'SGD' } }],
     ['/api/clubs', { name: 'Lions', area: null, language: null, location: null, churchName: null }],
@@ -92,6 +103,7 @@ describe('the other write routes', () => {
   it('refuses a foreign Origin and a non-JSON type, before any write', async () => {
     // Catches a new write route that skipped the CSRF checks the save has.
     await seedItems([{ id: 'knot-tying', name: 'Knot Tying', status: 'active', stock: 12 }, { id: 'club-shirt', name: 'Club Shirt', category: 'Shirts', issuedBy: 'Club', status: 'hidden', stock: 0, priceCents: 400, modifiedAt: '2026-11-01T00:00:00.000Z', createdAt: '2026-11-01T00:00:00.000Z' }]) // A Club-added row the delete body matches.
+    await seedOrders([{ number: DELETABLE, step: 'cancelled' }]) // The order the delete body matches.
     for (const [path, payload] of writes) {
       expect((await postTo(path, payload, { headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' } })).status, path).toBe(403)
       expect((await postTo(path, payload, { headers: { Origin: 'https://admin.test', 'Content-Type': 'text/plain' } })).status, path).toBe(415)
@@ -100,6 +112,18 @@ describe('the other write routes', () => {
     expect(await fullRowOf('camp-shirt')).toBeNull()
     expect(await fullRowOf('knot-tying')).not.toBeNull()
     expect(await fullRowOf('club-shirt')).not.toBeNull() // The delete never ran.
+    expect(await deletableCount()).toBe(1) // Nor did the order delete.
+  })
+
+  it('answers 403 to an order delete without Access, with a wrong aud or with another email, keeping the order', async () => { // The gate covers the new route.
+    // Catches the delete route left outside the gate, or gated only after it has run.
+    await seedOrders([{ number: DELETABLE, step: 'cancelled' }])
+    for (const options of [{ access: 'none' as const }, { access: { aud: 'other-app' } }, { access: { email: 'stranger@example.test' } }]) {
+      const res = await postTo('/api/orders/delete', { number: DELETABLE, step: 'cancelled' }, {}, options)
+      expect(res.status).toBe(403)
+      expect(await res.json()).toEqual({ error: 'forbidden' })
+    }
+    expect(await deletableCount()).toBe(1)
   })
 
   it('refuses a body over 64 KB with 413 on the four club write routes', async () => {
@@ -124,6 +148,8 @@ describe('the other write routes', () => {
       ['/api/orders', 'DELETE', 'GET'],
       ['/api/orders/step', 'GET', 'POST'],
       ['/api/orders/step', 'PUT', 'POST'],
+      ['/api/orders/delete', 'GET', 'POST'],
+      ['/api/orders/delete', 'DELETE', 'POST'],
       ['/api/settings', 'PUT', 'GET, POST'],
       ['/api/settings', 'DELETE', 'GET, POST'],
       ['/api/settings/prices', 'GET', 'POST'],
