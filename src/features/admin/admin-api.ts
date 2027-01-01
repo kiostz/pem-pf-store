@@ -11,6 +11,7 @@ import type {
   ClubRemove,
   DeleteRequest,
   ItemChange,
+  OrderDelete,
   NewItem,
   OrderStep,
   PriceSettings,
@@ -174,10 +175,10 @@ const post = (path: string, body: unknown, signal?: AbortSignal) =>
     signal, // only a write through postWithLimit sets one
   }) // the Worker refuses anything but JSON
 
-const WRITE_TIMEOUT_MS = 15_000 // how long a club or settings write may wait for its answer
+const WRITE_TIMEOUT_MS = 15_000 // how long a club or settings write, or an order delete, may wait for its answer
 
 /**
- * Sends a write that gives up after 15 s, so the sheet or form that waits for it can close again.
+ * Sends a write that gives up after 15 s, so the sheet, form or dialog that waits for it can close again.
  * @param path the Worker route
  * @param body the JSON body
  * @return as `call`; null (the failure line) when the time ran out
@@ -368,6 +369,11 @@ export type LoadOrdersResult =
 export type ChangeStepResult =
   | { kind: 'changed'; order: AdminOrder; restocked: number }
   | { kind: 'conflict'; order: AdminOrder }
+  | { kind: 'not-found' | 'signed-out' | 'error' }
+// The result of deleting an order; `deleted` also when it was already gone.
+export type DeleteOrderResult =
+  | { kind: 'deleted' }
+  | { kind: 'conflict'; order: AdminOrder }
   | { kind: 'signed-out' | 'error' }
 // The result of loading or saving the settings.
 export type SettingsCallResult =
@@ -435,7 +441,7 @@ export async function loadOrderPage(request: OrderPageRequest): Promise<LoadOrde
 /**
  * Changes an order's step; it is saved at once.
  * @param change the number, the step seen, the step wanted and whether a cancel restocks
- * @return the changed order, a conflict with the current order, signed-out, or error
+ * @return the changed order, a conflict with the current order, not-found for an order that is gone, signed-out, or error
  */
 export async function changeOrderStep(change: StepChange): Promise<ChangeStepResult> {
   const answer = await post('/api/orders/step', change) // the request
@@ -446,6 +452,22 @@ export async function changeOrderStep(change: StepChange): Promise<ChangeStepRes
   if (answer.status === 200 && isAdminOrder(order) && Number.isInteger(restocked))
     return { kind: 'changed', order, restocked: restocked as number } // written
   if (answer.status === 409 && isAdminOrder(order)) return { kind: 'conflict', order } // nothing written
+  if (answer.status === 404 && field(answer.body, 'error') === 'not-found') return { kind: 'not-found' } // the Worker's word that the order is gone
+  return { kind: 'error' } // anything else
+}
+
+/**
+ * Deletes a Cancelled or Handed out order and its order lines.
+ * @param request the number and the step the admin saw
+ * @return deleted (also when already gone), a conflict with the current order, signed-out, or error
+ */
+export async function deleteOrder(request: OrderDelete): Promise<DeleteOrderResult> {
+  const answer = await postWithLimit('/api/orders/delete', request) // the dialog waits, so the wait is limited; a retry is safe
+  if (answer === 'signed-out') return { kind: 'signed-out' } // the session ended
+  if (answer === null) return { kind: 'error' } // no answer
+  const order = field(answer.body, 'order') // the current order on a conflict
+  if (answer.status === 200 && typeof field(answer.body, 'deletedNumber') === 'string') return { kind: 'deleted' } // gone
+  if (answer.status === 409 && isAdminOrder(order)) return { kind: 'conflict', order } // nothing deleted
   return { kind: 'error' } // anything else
 }
 

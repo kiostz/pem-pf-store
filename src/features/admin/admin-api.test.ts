@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest' // test API
 import {
   addClub,
   addItem,
+  changeOrderStep,
   deleteItem,
+  deleteOrder,
   editClub,
   loadClubs,
   loadItemPage,
@@ -500,5 +502,47 @@ describe('answers from an old Worker and orders without a buyer', () => {
     expect(await loadOrderPage({ step: null, number: null, cursor: null })).toEqual({ kind: 'ok', orders: [order], nextCursor: null })
     stubFetch(Response.json({ orders: [{ ...order, buyer: null }], nextCursor: null }))
     expect(await loadOrderPage({ step: null, number: null, cursor: null })).toEqual({ kind: 'error' })
+  })
+})
+
+describe('deleteOrder', () => { // the order delete call
+  const request = { number: 'PF-20261105-ABCD', step: 'cancelled' as const } // what the row sends
+  const order = makeOrder({ number: 'PF-20261105-ABCD', step: 'paid' }) // the order another admin moved
+
+  it('posts the number and the step seen, and reads a deletion', async () => { // the success answer
+    // catches: a wrong route or body, or a success read as a failure
+    const spy = stubFetch(Response.json({ deletedNumber: 'PF-20261105-ABCD' }))
+    expect(await deleteOrder(request)).toEqual({ kind: 'deleted' })
+    expect(spy).toHaveBeenCalledWith('/api/orders/delete', expect.objectContaining({ method: 'POST', body: JSON.stringify(request) }))
+  })
+
+  it.each([ // each other answer and its kind
+    ['a conflict', () => Response.json({ error: 'conflict', order }, { status: 409 }), { kind: 'conflict', order }],
+    ['a 403', () => Response.json({ error: 'forbidden' }, { status: 403 }), { kind: 'signed-out' }],
+    ['a blocked redirect', () => opaqueRedirect(), { kind: 'signed-out' }],
+    ['a 500', () => Response.json({ error: 'server' }, { status: 500 }), { kind: 'error' }],
+    ['a dropped request', () => new TypeError('network'), { kind: 'error' }],
+    ['a 200 with a wrong shape', () => Response.json({ deleted: true }), { kind: 'error' }],
+    ['a 409 with no order', () => Response.json({ error: 'conflict' }, { status: 409 }), { kind: 'error' }],
+  ])('maps %s', async (_name, answer, expected) => { // runs once per answer
+    // catches: a failed or refused delete read as done
+    stubFetch(answer())
+    expect(await deleteOrder(request)).toEqual(expected)
+  })
+})
+
+describe('changeOrderStep for an order that is gone', () => { // the 404 answer
+  const change = { number: 'PF-20261105-ABCD', from: 'new' as const, to: 'paid' as const, restock: false } // a step change
+
+  it('reads the Worker\'s 404 as not-found', async () => { // the order was deleted
+    // catches: a deleted order shown as a plain failure with a Try again that never works
+    stubFetch(Response.json({ error: 'not-found' }, { status: 404 }))
+    expect(await changeOrderStep(change)).toEqual({ kind: 'not-found' })
+  })
+
+  it('reads a 404 that is not the Worker\'s answer as an error', async () => { // a 404 from somewhere else
+    // catches: a row removed because something other than the Worker answered 404
+    stubFetch(new Response('Not Found', { status: 404 }))
+    expect(await changeOrderStep(change)).toEqual({ kind: 'error' })
   })
 })

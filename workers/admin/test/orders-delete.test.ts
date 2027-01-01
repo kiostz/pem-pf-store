@@ -130,6 +130,38 @@ describe('POST /api/orders/delete', () => {
     expect(await storedLines()).toEqual([{ orderId: 1, itemId: 'knot-tying' }])
   })
 
+  it('keeps a New or a Paid order whichever finished step the body claims', async () => { // The claim never matches an order still owed.
+    // Catches a delete guard that also lets a New order through when the body names a finished step.
+    await seedOrders([{ id: 1, number: A, step: 'new', lines: [{ itemId: 'knot-tying' }] }, { id: 2, number: B, step: 'paid', lines: [{ itemId: 'camping' }] }]) // Both steps still owed.
+    for (const [number, stored] of [[A, 'new'], [B, 'paid']]) { // Each stored step.
+      for (const step of ['handed_out', 'cancelled']) { // Each step the body can claim.
+        const res = await remove({ number, step }) // A view that does not match the row.
+        expect(res.status, `${stored} claimed ${step}`).toBe(409) // Refused.
+        expect(await res.json()).toMatchObject({ error: 'conflict', order: { number, step: stored } }) // The order as it is.
+      }
+    }
+    expect(await orderNumbers()).toEqual([A, B]) // Both stay.
+    expect(await storedLines()).toEqual([{ orderId: 1, itemId: 'knot-tying' }, { orderId: 2, itemId: 'camping' }]) // With their lines.
+  })
+
+  it('answers 400 to a step or number that only becomes right once converted', async () => { // Odd shapes are not tidied up.
+    // Catches a validator that converts, trims or lower-cases the step, or converts the number, before checking it.
+    await seedOrders([{ number: C, step: 'cancelled' }]) // A row that a converted value would match.
+    const odd: unknown[] = [ // Each becomes a valid delete if it is tidied first.
+      { number: C, step: ['cancelled'] }, // A list of one.
+      { number: C, step: 'Cancelled' }, // Another case.
+      { number: C, step: ' cancelled ' }, // Padded.
+      { number: [C], step: 'cancelled' }, // The number in a list.
+      [{ number: C, step: 'cancelled' }], // The whole body in a list.
+      JSON.stringify({ number: C, step: 'cancelled' }), // The body encoded twice.
+    ]
+    for (const body of odd) { // One at a time.
+      const res = await remove(body) // Sent as JSON.
+      expect(res.status, JSON.stringify(body)).toBe(400) // Refused.
+    }
+    expect(await orderNumbers()).toEqual([C]) // Still there.
+  })
+
   it('answers 409 when a handed out order is set back to Paid just before the delete runs', async () => { // The other write lands in the gap.
     // Catches a read-then-delete, which would remove an order another admin had just reopened.
     await seedOrders([{ number: A, step: 'handed_out' }])

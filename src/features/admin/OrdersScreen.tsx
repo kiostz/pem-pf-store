@@ -1,9 +1,10 @@
-// The admin Orders screen: a step filter and an order-number lookup over D1 in pages, one row each, Load more, the email-Off note, and the loading, empty, error and signed-out states.
+// The admin Orders screen: a step filter and an order-number lookup over D1 in pages, one row each, Load more, the Deleted note and where focus goes after a removal, the email-Off note, and the loading, empty, error and signed-out states.
 
-import { useEffect, useState } from 'react' // the lookup box and the settings read
+import { useEffect, useRef, useState } from 'react' // the lookup box, the settings read, the note and the focus targets
 import type { OrderStep } from '../../../workers/admin/src/admin-types.ts' // the steps
 import { isOrderNumber, loadSettings, SIGNED_OUT_NOTE } from './admin-api.ts' // checks and the settings read
 import { FIELD_BOX, SOFT_BUTTON } from './admin-boxes.ts' // shared shapes
+import { PILL_DOCK, PILL_NOTE } from '@/shared/ui/floating-pill-box.ts' // where the Deleted note floats and how it looks, like the Items tab's notes
 import { LoadMore } from './LoadMore.tsx' // the end of the list
 import { OrderRow } from './OrderRow.tsx' // one order
 import { useOrderPages } from './use-order-pages.ts' // the screen's state
@@ -11,6 +12,7 @@ import { useOrderPages } from './use-order-pages.ts' // the screen's state
 const SKELETON_ROWS = 6 // how many skeleton rows the loading state shows
 const STEP_NAMES: Record<OrderStep, string> = { new: 'New', paid: 'Paid', handed_out: 'Handed out', cancelled: 'Cancelled' } // the step words
 const NUMBER_HINT = 'Enter an order number like PF-20261105-ABCD.' // a bad lookup
+const DELETED_NOTE_MS = 4000 // how long the Deleted note stays
 
 /**
  * The Orders screen.
@@ -43,6 +45,11 @@ function OrdersList({ number, onRestocked }: { number: string | null; onRestocke
   const [typed, setTyped] = useState(number ?? '') // the lookup box
   const [hint, setHint] = useState<string | null>(null) // the bad-entry line
   const [emailOn, setEmailOn] = useState(true) // the order email switch; assumed on until read
+  const [note, setNote] = useState<{ text: string } | null>(null) // the Deleted note; a new object each time, so each gets its own time
+  const filter = useRef<HTMLSelectElement>(null) // the Step filter, where focus goes when no row is left
+  const list = useRef<HTMLUListElement>(null) // the rows
+  const listed = useRef(rows) // the rows on screen now, for an answer that arrives after later renders
+  const lost = useRef<number | null>(null) // the place of a removed row (-1: it had already left), until focus has been moved
 
   // Reads the switch once, so the Off note can show.
   useEffect(() => {
@@ -54,6 +61,36 @@ function OrdersList({ number, onRestocked }: { number: string | null; onRestocke
       live = false // a late answer is dropped
     }
   }, [])
+
+  // Closes the Deleted note after its time; a newer note cancels the older timer, and so does leaving the screen.
+  useEffect(() => {
+    if (note === null) return // no note
+    const timer = window.setTimeout(() => setNote(null), DELETED_NOTE_MS) // the note ends
+    return () => window.clearTimeout(timer) // replaced or unmounted
+  }, [note])
+
+  // After a removal, moves focus to the row now in its place, else the one before it, else the Step filter, which is also the place for a row that had already left the list; waits for a first page that is loading.
+  useEffect(() => {
+    listed.current = rows // what an answer will be measured against
+    const place = lost.current // the removed row's place
+    if (place === null || pageState === 'loading') return // nothing removed, or a first page is still on its way
+    lost.current = null // once
+    if (document.activeElement !== document.body) return // the admin is somewhere else: leave them there
+    const headers = list.current?.querySelectorAll<HTMLButtonElement>(':scope > li > button') ?? [] // one per row
+    const target = headers[Math.min(place, headers.length - 1)] ?? filter.current // the next, the previous, the filter; a place of -1 names no row
+    target?.focus() // a place that exists
+  }, [rows, pageState])
+
+  /**
+   * Takes a gone order off the list and says which one.
+   * @param number the order number
+   * @param how deleted here, or found already deleted
+   */
+  const gone = (number: string, how: 'deleted' | 'already-deleted') => {
+    lost.current = listed.current.findIndex((row) => row.number === number) // -1 when the list has moved on; focus follows after the next render
+    pages.removeOrder(number) // off the list, and off later pages
+    setNote({ text: how === 'deleted' ? `Deleted ${number}.` : `${number} was already deleted.` }) // the words
+  }
 
   const failedFirst = (pageState === 'error' || pageState === 'signed-out') && rows.length === 0 // the first page never came
   const looking = pages.number !== null // a lookup is in force
@@ -91,6 +128,7 @@ function OrdersList({ number, onRestocked }: { number: string | null; onRestocke
           </label>
           <select
             id="orders-step" // the label points here
+            ref={filter} // focus comes here when a removal leaves no row to go to
             value={pages.step ?? ''} // controlled; empty is All steps
             onChange={(event) => {
               setTyped('') // a step pick ends a lookup
@@ -169,6 +207,7 @@ function OrdersList({ number, onRestocked }: { number: string | null; onRestocke
       {/* The rows; dimmed while a new filter loads. */}
       {rows.length > 0 && (
         <ul
+          ref={list} // its row headers take focus after a removal
           aria-busy={pageState === 'loading'} // a new query is loading
           className={`mt-3 flex flex-col gap-3 transition-opacity duration-(--duration-fast) ${pageState === 'loading' ? 'opacity-50' : ''}`} // dimmed until the new rows land
         >
@@ -178,7 +217,9 @@ function OrdersList({ number, onRestocked }: { number: string | null; onRestocke
               order={order}
               onChanged={pages.replaceOrder} // the newer order
               onRestocked={onRestocked} // passed up to the shell
+              onGone={gone} // the row leaves, with the note
               defaultOpen={looking && rows.length === 1} // the one order a lookup found
+              listLoading={pageState === 'loading'} // the rows are dimmed and may be replaced
             />
           ))}
         </ul>
@@ -187,6 +228,16 @@ function OrdersList({ number, onRestocked }: { number: string | null; onRestocke
       {rows.length > 0 && !looking && pageState !== 'error' && pageState !== 'signed-out' && (
         <LoadMore state={pageState} hasMore={pages.hasMore} onLoad={() => void pages.loadMore()} noun="orders" />
       )}
+      {/* The Deleted note floats at the bottom; its region stays mounted so screen readers hear the text arrive. */}
+      <div className={PILL_DOCK}>
+        <div role="status">
+          {note !== null && (
+            <div key={note.text} className={`${PILL_NOTE} animate-note-in motion-reduce:animate-fade-in`}>
+              <span className="min-w-0 flex-1 py-3">{note.text}</span> {/* which order went */}
+            </div>
+          )}
+        </div>
+      </div>
     </>
   )
 }

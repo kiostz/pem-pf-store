@@ -1,4 +1,4 @@
-// The Orders list's paging in one hook: the first page and the next ones from the Admin Worker, the step filter and number lookup, and the states a page fetch can be in.
+// The Orders list's paging in one hook: the first page and the next ones from the Admin Worker, the step filter and number lookup, removing a deleted order, and the states a page fetch can be in.
 
 import { useEffect, useRef, useState } from 'react' // state, the timers and refs
 import type { AdminOrder, OrderStep } from '../../../workers/admin/src/admin-types.ts' // the order shape
@@ -20,18 +20,19 @@ export function useOrderPages(initialNumber: string | null) {
   const [nextCursor, setNextCursor] = useState<string | null>(null) // where the next page starts
   const [pageState, setPageState] = useState<PageState>('loading') // the fetch
   const [filters, setFilters] = useState<Filters>({ step: null, number: initialNumber }) // what the list shows
-  const [attempt, setAttempt] = useState(0) // bumped by Try again to load the first page again
+  const [attempt, setAttempt] = useState(0) // bumped by `retry` to load the first page again
   const [delayPassed, setDelayPassed] = useState(false) // the loader delay has passed
   const more = useRef<AbortController | null>(null) // the Load more request
+  const removed = useRef(new Set<string>()) // numbers of orders known to be gone; a page asked before a delete may still hold one (a number's random end makes the same one again too unlikely to plan for)
 
-  // Loads the first page, again whenever the filters change or Try again bumps `attempt`; a newer request aborts the older one.
+  // Loads the first page, again whenever the filters change or `attempt` is bumped (Try again, or a list emptied while a next page exists); a newer request aborts the older one.
   useEffect(() => {
     const controller = new AbortController() // this request
     more.current?.abort() // a Load more of the old list must not land
     void loadOrderPage({ ...filters, cursor: null, signal: controller.signal }).then((result) => {
       if (controller.signal.aborted) return // a late answer to an old query
       if (result.kind === 'ok') {
-        setRows(result.orders) // the new list
+        setRows(result.orders.filter((row) => !removed.current.has(row.number))) // the new list
         setNextCursor(result.nextCursor) // where it goes on
         setPageState('idle') // done
       } else {
@@ -60,7 +61,7 @@ export function useOrderPages(initialNumber: string | null) {
     setFilters(next) // the effect fetches
   }
 
-  /** Loads the first page again after a failure. */
+  /** Loads the first page again: after a failure, or when removals leave no rows while a next page exists. */
   const retry = () => {
     setDelayPassed(false) // the skeleton waits again
     setPageState('loading') // waiting
@@ -75,14 +76,14 @@ export function useOrderPages(initialNumber: string | null) {
     )
       return // nothing to load, or busy
     const controller = new AbortController() // this request
-    more.current = controller // a filter change aborts it
+    more.current = controller // a new first-page load aborts it
     setPageState('more') // Loading…
     const result = await loadOrderPage({ ...filters, cursor: nextCursor, signal: controller.signal }) // the next page
     if (controller.signal.aborted) return // the list changed meanwhile
     if (result.kind !== 'ok') return setPageState(result.kind === 'error' ? 'more-error' : 'more-signed-out') // the rows stay
     setRows((current) => {
       const listed = new Set(current.map((row) => row.number)) // numbers already shown
-      return [...current, ...result.orders.filter((row) => !listed.has(row.number))] // no repeats when the list moved between pages
+      return [...current, ...result.orders.filter((row) => !listed.has(row.number) && !removed.current.has(row.number))] // no repeats when the list moved between pages, and nothing removed meanwhile
     })
     setNextCursor(result.nextCursor) // the cursor moves on
     setPageState('idle') // done
@@ -94,6 +95,18 @@ export function useOrderPages(initialNumber: string | null) {
    */
   const replaceOrder = (order: AdminOrder) =>
     setRows((current) => current.map((row) => (row.number === order.number ? order : row))) // replaced where the number matches
+
+  /**
+   * Takes an order that is gone off the list, and keeps it off pages that arrive later.
+   * @param number the order number
+   */
+  const removeOrder = (number: string) => {
+    removed.current.add(number) // remembered for later pages
+    setRows((current) => current.filter((row) => row.number !== number)) // gone from the list
+  }
+
+  // No rows left but a next page exists: load the first page again, or the screen would read as an empty shop. Set during render, so no frame shows that.
+  if (rows.length === 0 && nextCursor !== null && pageState !== 'loading') retry()
 
   return {
     rows, // the loaded orders
@@ -107,5 +120,6 @@ export function useOrderPages(initialNumber: string | null) {
     retry, // Try again
     loadMore, // Load more
     replaceOrder, // replace an order in place
+    removeOrder, // take a deleted order off the list
   }
 }

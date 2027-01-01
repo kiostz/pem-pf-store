@@ -1,4 +1,4 @@
-// Tests for the Orders screen with fetch stubbed at the boundary: the filter, the lookup, every list state and its copy, and the email-Off note.
+// Tests for the Orders screen with fetch stubbed at the boundary: the filter, the lookup, every list state and its copy, the email-Off note, and what follows a delete: the Deleted note, the list and focus.
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react' // rendering and events
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest' // test API
@@ -237,5 +237,249 @@ describe('OrdersScreen', () => {
     fireEvent.click(within(screen.getByRole('dialog', { hidden: true })).getByRole('button', { name: 'Cancel order' })) // confirm
     await screen.findByText(/^Order cancelled/) // answered
     expect(onRestocked).toHaveBeenCalledTimes(1) // called once
+  })
+
+  /**
+   * Stubs the list with the delete and step routes.
+   * @param pages answers GET /api/orders
+   * @return the requested URLs
+   */
+  function stubDeleting(pages: Handler = () => pageOf(finished)) {
+    return stubApi((url) => {
+      if (url === '/api/orders/delete') return Response.json({ deletedNumber: 'PF-20261105-AAAA' })
+      if (url === '/api/orders/step') return Response.json({ error: 'not-found' }, { status: 404 })
+      return pages(url)
+    })
+  }
+
+  const finished = ['PF-20261105-AAAA', 'PF-20261104-BBBB', 'PF-20261103-CCCC'].map((number) => orderAt(number, 'cancelled')) // three orders that can be deleted
+  const header = (number: string) => screen.getByRole('button', { name: new RegExp(number) }) // a row's header
+
+  /**
+   * Deletes a listed order through its row and dialog.
+   * @param number the order number on the row
+   * @param open false when the row is already open
+   */
+  async function deleteOrderRow(number: string, open = true) {
+    await screen.findAllByText(number)
+    if (open) fireEvent.click(header(number))
+    const row = header(number).closest('li') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Delete order' }))
+    fireEvent.click(within(screen.getByRole('dialog', { hidden: true })).getByRole('button', { name: 'Delete order' }))
+    await act(async () => undefined) // the request and its answer
+    await act(async () => undefined)
+  }
+
+  it('shows the Deleted note in a live region that was already there, and drops it after 4 s', async () => { // the note
+    // catches: a note a screen reader never hears, or one that stays
+    stubDeleting()
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    const regions = [...document.querySelectorAll('[role="status"]')]
+    await deleteOrderRow('PF-20261105-AAAA')
+    const note = screen.getByText('Deleted PF-20261105-AAAA.')
+    expect(regions).toContain(note.closest('[role="status"]'))
+    expect(screen.queryByRole('button', { name: /PF-20261105-AAAA/ })).not.toBeInTheDocument()
+    await act(async () => void vi.advanceTimersByTime(3_800))
+    expect(screen.getByText('Deleted PF-20261105-AAAA.')).toBeInTheDocument()
+    await act(async () => void vi.advanceTimersByTime(300))
+    expect(screen.queryByText('Deleted PF-20261105-AAAA.')).not.toBeInTheDocument()
+  })
+
+  it('replaces the note with a newer one that gets its own 4 s', async () => { // two deletes
+    // catches: the first note's timer closing the second note early
+    stubDeleting()
+    render(<OrdersScreen number={null} />)
+    await deleteOrderRow('PF-20261105-AAAA')
+    await act(async () => void vi.advanceTimersByTime(3_000))
+    await deleteOrderRow('PF-20261104-BBBB')
+    expect(screen.queryByText('Deleted PF-20261105-AAAA.')).not.toBeInTheDocument()
+    await act(async () => void vi.advanceTimersByTime(3_000))
+    expect(screen.getByText('Deleted PF-20261104-BBBB.')).toBeInTheDocument()
+    await act(async () => void vi.advanceTimersByTime(1_100))
+    expect(screen.queryByText('Deleted PF-20261104-BBBB.')).not.toBeInTheDocument()
+  })
+
+  it('leaves no timer behind after the tab is left', async () => { // unmount
+    // catches: a note timer that fires after the screen is gone
+    stubDeleting()
+    const view = render(<OrdersScreen number={null} />)
+    await deleteOrderRow('PF-20261105-AAAA')
+    expect(screen.getByText('Deleted PF-20261105-AAAA.')).toBeInTheDocument()
+    view.unmount()
+    vi.advanceTimersByTime(0) // runs jobs already queued, which the count includes; the note's 4 s timer would still be waiting
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([ // where focus goes after each removal
+    ['the next order', 'PF-20261104-BBBB', 'PF-20261103-CCCC'],
+    ['the previous order for the last row', 'PF-20261103-CCCC', 'PF-20261104-BBBB'],
+  ])('moves focus to %s', async (_name, deleted, focused) => { // neighbour
+    // catches: focus lost to the top of the page with the removed row
+    stubDeleting()
+    render(<OrdersScreen number={null} />)
+    await deleteOrderRow(deleted)
+    expect(header(focused)).toHaveFocus()
+  })
+
+  it('moves focus to the Step filter when no order is left', async () => { // empty list
+    // catches: focus lost when the whole list goes
+    stubDeleting(() => pageOf([finished[0]]))
+    render(<OrdersScreen number={null} />)
+    await deleteOrderRow('PF-20261105-AAAA')
+    expect(screen.getByLabelText('Step filter')).toHaveFocus()
+    expect(screen.getByText('No orders yet.')).toBeInTheDocument()
+  })
+
+  it('shows the note and "No order … found." after deleting a looked-up order', async () => { // the lookup
+    // catches: a deleted order left on the lookup screen
+    stubDeleting(() => pageOf([finished[0]]))
+    render(<OrdersScreen number="PF-20261105-AAAA" />)
+    await deleteOrderRow('PF-20261105-AAAA', false) // the found row is already open
+    expect(screen.getByText('Deleted PF-20261105-AAAA.')).toBeInTheDocument()
+    expect(screen.getByText('No order PF-20261105-AAAA found.')).toBeInTheDocument()
+  })
+
+  it('still loads more after the last listed order is deleted', async () => { // the cursor holds
+    // catches: a delete that loses the next page
+    stubDeleting((url) => (url.includes('cursor=next') ? pageOf([orderAt('PF-20261101-DDDD', 'new')]) : pageOf(finished, 'next')))
+    render(<OrdersScreen number={null} />)
+    await deleteOrderRow('PF-20261103-CCCC')
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('PF-20261101-DDDD')).toBeInTheDocument()
+  })
+
+  it('loads the first page again after the only loaded order is deleted, and focuses its first row', async () => { // reload and focus
+    // catches: "No orders yet." with orders left, or focus never set once the page has loaded
+    let first = true
+    stubDeleting(() => {
+      const answer = first ? pageOf([finished[0]], 'next') : pageOf([finished[1], finished[2]])
+      first = false
+      return answer
+    })
+    render(<OrdersScreen number={null} />)
+    await deleteOrderRow('PF-20261105-AAAA')
+    await screen.findByText('PF-20261104-BBBB')
+    expect(header('PF-20261104-BBBB')).toHaveFocus()
+    expect(screen.queryByText('No orders yet.')).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the Step filter when that reload fails', async () => { // reload failure
+    // catches: focus left nowhere when the first page, loaded again, cannot be read
+    let first = true
+    stubDeleting(() => {
+      const answer = first ? pageOf([finished[0]], 'next') : Response.json({}, { status: 500 })
+      first = false
+      return answer
+    })
+    render(<OrdersScreen number={null} />)
+    await deleteOrderRow('PF-20261105-AAAA')
+    expect(await screen.findByText("We couldn't load the orders.")).toBeInTheDocument()
+    expect(screen.getByLabelText('Step filter')).toHaveFocus()
+  })
+
+  it('removes an order a step change finds gone, and says it was already deleted', async () => { // another admin deleted it
+    // catches: a dead row, or the wrong words for an order this admin did not delete
+    stubDeleting(() => pageOf(orders))
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    fireEvent.click(header('PF-20261105-AAAA'))
+    fireEvent.change(screen.getByLabelText('Step'), { target: { value: 'paid' } })
+    expect(await screen.findByText('PF-20261105-AAAA was already deleted.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /PF-20261105-AAAA/ })).not.toBeInTheDocument()
+    expect(header('PF-20261104-BBBB')).toHaveFocus()
+  })
+
+  it('does not take focus from where the admin has moved to', async () => { // a late 404
+    // catches: a late answer pulling focus out of the field in use
+    stubDeleting(() => pageOf(orders))
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    fireEvent.click(header('PF-20261105-AAAA'))
+    fireEvent.change(screen.getByLabelText('Step'), { target: { value: 'paid' } })
+    screen.getByLabelText('Order number').focus() // the admin starts a lookup before the answer
+    await screen.findByText('PF-20261105-AAAA was already deleted.')
+    expect(screen.getByLabelText('Order number')).toHaveFocus()
+  })
+
+  it('opens no Delete order dialog while a new filter loads, and opens it once the page is in', async () => { // the prop is wired
+    // catches: a screen that never tells its rows the list is loading
+    let release: (response: Response) => void = () => undefined
+    stubDeleting((url) => (url.includes('step=cancelled') ? new Promise<Response>((resolve) => (release = resolve)) : pageOf(finished)))
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    fireEvent.click(header('PF-20261105-AAAA'))
+    fireEvent.change(screen.getByLabelText('Step filter'), { target: { value: 'cancelled' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete order' }))
+    expect(document.querySelector('dialog')).toBeNull()
+    await act(async () => undefined) // the request has reached the stub
+    await act(async () => release(pageOf(finished)))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete order' }))
+    expect(document.querySelector('dialog')).not.toBeNull()
+  })
+
+  /**
+   * Starts a step change on the first order whose answer is held, then filters that order off the list.
+   * @param pages answers the list requests after the first filter change
+   * @return answers the held step change with "the order is gone"
+   */
+  async function loseRowMidSave(pages: Handler) {
+    let answer: (response: Response) => void = () => undefined // answers the held step change
+    stubApi((url) => {
+      if (url === '/api/orders/step') return new Promise<Response>((resolve) => (answer = resolve))
+      return url === '/api/orders' ? pageOf(orders) : pages(url)
+    })
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    fireEvent.click(header('PF-20261105-AAAA'))
+    fireEvent.change(screen.getByLabelText('Step'), { target: { value: 'paid' } })
+    fireEvent.change(screen.getByLabelText('Step filter'), { target: { value: 'handed_out' } })
+    await waitFor(() => expect(screen.queryByText('PF-20261105-AAAA')).not.toBeInTheDocument())
+    return async () => {
+      await act(async () => answer(Response.json({ error: 'not-found' }, { status: 404 })))
+    }
+  }
+
+  it('moves focus to the Step filter when the gone order had already left the list', async () => { // no row to start from
+    // catches: focus left on the page body because the removed row has no place
+    const answerGone = await loseRowMidSave(() => pageOf([orders[2]]))
+    await answerGone()
+    expect(screen.getByText('PF-20261105-AAAA was already deleted.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Step filter')).toHaveFocus()
+  })
+
+  it('waits for a running first page before it moves focus for a row that had left', async () => { // a load still running
+    // catches: focus moved while the list is still loading
+    let release: (response: Response) => void = () => undefined
+    const answerGone = await loseRowMidSave((url) =>
+      url.includes('step=paid') ? new Promise<Response>((resolve) => (release = resolve)) : pageOf([orders[2]]),
+    )
+    fireEvent.change(screen.getByLabelText('Step filter'), { target: { value: 'paid' } })
+    await act(async () => undefined) // the request has reached the stub
+    await answerGone()
+    expect(screen.getByLabelText('Step filter')).not.toHaveFocus()
+    await act(async () => release(pageOf([orders[1]])))
+    expect(screen.getByLabelText('Step filter')).toHaveFocus()
+  })
+
+  it('waits for a new query loading over listed rows before it moves focus', async () => { // the old rows are still up
+    // catches: focus given to a neighbouring row that the coming page then removes
+    let answer: (response: Response) => void = () => undefined // answers the held step change
+    let release: (response: Response) => void = () => undefined // answers the held page
+    stubApi((url) => {
+      if (url === '/api/orders/step') return new Promise<Response>((resolve) => (answer = resolve))
+      return url === '/api/orders' ? pageOf(orders) : new Promise<Response>((resolve) => (release = resolve))
+    })
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    fireEvent.click(header('PF-20261105-AAAA'))
+    fireEvent.change(screen.getByLabelText('Step'), { target: { value: 'paid' } })
+    await act(async () => undefined) // the step change has reached the stub
+    fireEvent.change(screen.getByLabelText('Step filter'), { target: { value: 'handed_out' } })
+    await act(async () => undefined) // so has the new page's request
+    await act(async () => answer(Response.json({ error: 'not-found' }, { status: 404 })))
+    expect(document.body).toHaveFocus()
+    await act(async () => release(pageOf([orders[2]])))
+    expect(header(orders[2].number)).toHaveFocus()
   })
 })

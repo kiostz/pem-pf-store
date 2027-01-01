@@ -1,7 +1,7 @@
-// Tests that every club write and the prices save give up after 15 s with the failure kind, and that an answer in time is not cut off, so no sheet or form waits for ever.
+// Tests that every club write, the prices save and the order delete give up after 15 s with the failure kind, and that an answer in time is not cut off, so no sheet or form waits for ever.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest' // test API
-import { addClub, editClub, moveClubs, removeClub, savePrices } from './admin-api.ts' // the code under test
+import { addClub, deleteOrder, editClub, moveClubs, removeClub, savePrices } from './admin-api.ts' // the code under test
 
 const NAME = { name: 'Lions', area: null, language: null, location: null, churchName: null } // club fields
 
@@ -30,6 +30,7 @@ const writes: [string, () => Promise<{ kind: string }>][] = [
   ['removeClub', () => removeClub({ id: 1, seen: NAME })],
   ['moveClubs', () => moveClubs({ from: [1, 2], to: [2, 1] })],
   ['savePrices', () => savePrices({ currency: { from: 'MYR', to: 'SGD' } })],
+  ['deleteOrder', () => deleteOrder({ number: 'PF-20261105-ABCD', step: 'cancelled' })],
 ]
 
 describe('write time limit', () => {
