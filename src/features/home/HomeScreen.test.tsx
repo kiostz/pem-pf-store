@@ -31,7 +31,7 @@ describe('HomeScreen', () => {
     // catches: a missing way in for the admin, a link that opens a new tab, a target under 44 px, or one placed above the steps
     render(<HomeScreen data={loading} />)
     const admin = screen.getByRole('link', { name: 'Admin' })
-    expect(admin).toHaveAttribute('href', 'https://pem-pathfinder-store-admin.pempathfinder.workers.dev/')
+    expect(admin).toHaveAttribute('href', 'https://pem-pathfinder-store-admin.kiostz.workers.dev/')
     expect(admin).not.toHaveAttribute('target')
     expect(admin).toHaveClass('min-h-11', 'text-text-muted', 'print:hidden')
     const steps = screen.getByRole('heading', { name: 'How ordering works' })

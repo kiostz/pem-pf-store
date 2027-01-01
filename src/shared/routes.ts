@@ -5,7 +5,7 @@ export const CATALOGUE_HASH = '#/shop' // the shop's address
 export const CART_HASH = '#/cart' // the cart screen's address
 export const DETAILS_HASH = '#/details' // the details page's address
 export const ORDER_SENT_HASH = '#/order-sent' // the confirmation page's address
-export const ADMIN_URL = 'https://pem-pathfinder-store-admin.pempathfinder.workers.dev/' // the live Admin Worker, the same in dev: Home's Admin link goes there
+export const ADMIN_URL = 'https://pem-pathfinder-store-admin.kiostz.workers.dev/' // the live Admin Worker, the same in dev: Home's Admin link goes there
 
 /**
  * Builds the shop's address, with a category and a subcategory when picked.

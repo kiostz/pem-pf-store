@@ -17,7 +17,7 @@
   "vars": {
     "SHOP_ORIGIN": "https://kiostz.github.io",
     "ORDER_EMAIL_FROM": "orders@stardew.win",
-    "ADMIN_URL": "https://pem-pathfinder-store-admin.pempathfinder.workers.dev",
+    "ADMIN_URL": "https://pem-pathfinder-store-admin.kiostz.workers.dev",
   },
   // Sends the order email; the club inbox is the secret ORDER_EMAIL_TO, so the binding is not limited to one address. Local runs write the email to a file.
   "send_email": [{ "name": "ORDER_EMAIL" }],
