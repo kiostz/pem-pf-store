@@ -448,6 +448,50 @@ describe('OrdersScreen', () => {
     expect(screen.getByLabelText('Step filter')).toHaveFocus()
   })
 
+  /**
+   * Runs a callback once, as soon as an order's row has left the page and before React's later effects.
+   * @param number the order number
+   * @param run called at that moment
+   */
+  function whenRowLeaves(number: string, run: () => void) {
+    const observer = new MutationObserver(() => {
+      if (screen.queryByText(number) !== null) return // still listed
+      observer.disconnect() // once
+      run()
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  }
+
+  it('has moved focus by the time the gone row leaves the page', async () => { // no gap without focus
+    // catches: a moment with the row gone and focus on the page body, where a key press is lost
+    stubDeleting(() => pageOf(orders))
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    fireEvent.click(header('PF-20261105-AAAA'))
+    let focused: Element | null = null // what had focus at that moment
+    whenRowLeaves('PF-20261105-AAAA', () => (focused = document.activeElement))
+    fireEvent.change(screen.getByLabelText('Step'), { target: { value: 'paid' } })
+    await screen.findByText('PF-20261105-AAAA was already deleted.')
+    expect(focused).toBe(header('PF-20261104-BBBB'))
+  })
+
+  it('moves focus to the Step filter when the answer comes just as the row leaves the list', async () => { // the tightest order of the two answers
+    // catches: an answer measured against the old list, which sends focus to an unrelated order
+    let answer: (response: Response) => void = () => undefined // answers the held step change
+    stubApi((url) => {
+      if (url === '/api/orders/step') return new Promise<Response>((resolve) => (answer = resolve))
+      return url === '/api/orders' ? pageOf(orders) : pageOf([orders[2]])
+    })
+    render(<OrdersScreen number={null} />)
+    await screen.findByText('PF-20261105-AAAA')
+    fireEvent.click(header('PF-20261105-AAAA'))
+    fireEvent.change(screen.getByLabelText('Step'), { target: { value: 'paid' } })
+    whenRowLeaves('PF-20261105-AAAA', () => answer(Response.json({ error: 'not-found' }, { status: 404 })))
+    fireEvent.change(screen.getByLabelText('Step filter'), { target: { value: 'handed_out' } })
+    await screen.findByText('PF-20261105-AAAA was already deleted.')
+    await waitFor(() => expect(screen.getByLabelText('Step filter')).toHaveFocus())
+  })
+
   it('waits for a running first page before it moves focus for a row that had left', async () => { // a load still running
     // catches: focus moved while the list is still loading
     let release: (response: Response) => void = () => undefined

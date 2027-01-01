@@ -1,6 +1,6 @@
 // The admin Orders screen: a step filter and an order-number lookup over D1 in pages, one row each, Load more, the Deleted note and where focus goes after a removal, the email-Off note, and the loading, empty, error and signed-out states.
 
-import { useEffect, useRef, useState } from 'react' // the lookup box, the settings read, the note and the focus targets
+import { useEffect, useLayoutEffect, useRef, useState } from 'react' // the lookup box, the settings read, the note and the focus targets
 import type { OrderStep } from '../../../workers/admin/src/admin-types.ts' // the steps
 import { isOrderNumber, loadSettings, SIGNED_OUT_NOTE } from './admin-api.ts' // checks and the settings read
 import { FIELD_BOX, SOFT_BUTTON } from './admin-boxes.ts' // shared shapes
@@ -69,8 +69,8 @@ function OrdersList({ number, onRestocked }: { number: string | null; onRestocke
     return () => window.clearTimeout(timer) // replaced or unmounted
   }, [note])
 
-  // After a removal, moves focus to the row now in its place, else the one before it, else the Step filter, which is also the place for a row that had already left the list; waits for a first page that is loading.
-  useEffect(() => {
+  // After a removal, moves focus to the row now in its place, else the one before it, else the Step filter, which is also the place for a row that had already left the list; waits for a first page that is loading. A layout effect, so no key press or answer comes between the redraw and this.
+  useLayoutEffect(() => {
     listed.current = rows // what an answer will be measured against
     const place = lost.current // the removed row's place
     if (place === null || pageState === 'loading') return // nothing removed, or a first page is still on its way
